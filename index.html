@@ -10,13 +10,18 @@ body{font-family:-apple-system,sans-serif;margin:0;padding:16px;background:#111;
 button,label{display:inline-block;font:inherit;padding:12px 16px;margin:4px;border:0;border-radius:10px;background:#2b6cb0;color:#fff}
 canvas{max-width:100%;max-height:65vh;margin-top:8px}
 #res{font-size:2.5rem;margin:8px}
+#svf{font-size:1.5rem;margin-bottom:8px}
 input,video{display:none}
 </style>
 </head>
 <body>
 <label>Analyser une photo<input id="file" type="file" accept="image/*"></label>
 <button id="live">Direct : démarrer</button>
-<div id="res">– %</div>
+<div id="res">– % ciel</div>
+<div id="svf">SVF estimé : –</div>
+<div id="date">Date : –</div>
+<div id="heure">Heure : –</div>
+<div id="gps">GPS : –</div>
 <div id="etat">Chargement du modèle…</div>
 <canvas id="vue"></canvas>
 <video id="video" playsinline muted></video>
@@ -25,6 +30,34 @@ import { pipeline } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers
 const $ = id => document.getElementById(id);
 const vue = $("vue"), ctx = vue.getContext("2d"), video = $("video");
 let modele, flux = null, occupe = false, session = 0;
+let position = null, erreurGps = "recherche…", suivi = null;
+
+const coord = (lat, lon) => lat.toFixed(6) + ", " + lon.toFixed(6);
+
+function afficherInfos(d, gps) {
+  $("date").textContent = "Date : " + (d ? d.toLocaleDateString("fr-FR") : "non disponible");
+  $("heure").textContent = "Heure : " + (d ? d.toLocaleTimeString("fr-FR") : "non disponible");
+  $("gps").textContent = "GPS : " + gps;
+}
+
+const gpsActuel = () => position
+  ? coord(position.latitude, position.longitude) + " (± " + Math.round(position.accuracy) + " m)"
+  : erreurGps;
+
+function suivreGps() {
+  if (!navigator.geolocation) { erreurGps = "non disponible"; return; }
+  suivi = navigator.geolocation.watchPosition(
+    p => { position = p.coords; },
+    e => { position = null; erreurGps = "non disponible (" + e.message + ")"; },
+    { enableHighAccuracy: true, maximumAge: 5000 });
+}
+
+async function infosPhoto(f) {
+  try {
+    const { default: exifr } = await import("https://cdn.jsdelivr.net/npm/exifr@7.1.3/dist/lite.esm.mjs");
+    return (await exifr.parse(f)) || {};
+  } catch { return {}; }
+}
 
 const pret = pipeline("image-segmentation", "Xenova/segformer-b0-finetuned-ade-512-512")
   .then(m => { modele = m; $("etat").textContent = "Prêt"; })
@@ -51,13 +84,17 @@ async function analyser(source, l, h) {
   }
   vue.width = c.width; vue.height = c.height;
   ctx.putImageData(image, 0, 0);
-  $("res").textContent = (100 * n / (c.width * c.height)).toFixed(1) + " %";
+  const part = n / (c.width * c.height);
+  $("res").textContent = (100 * part).toFixed(1).replace(".", ",") + " % ciel";
+  $("svf").textContent = "SVF estimé : " + part.toFixed(2).replace(".", ",");
 }
 
 function arreter() {
   session++;
   if (flux) flux.getTracks().forEach(t => t.stop());
   flux = null;
+  if (suivi !== null) navigator.geolocation.clearWatch(suivi);
+  suivi = null; position = null; erreurGps = "recherche…";
   $("live").textContent = "Direct : démarrer";
 }
 
@@ -65,7 +102,11 @@ async function boucle(id) {
   if (id !== session) return;
   if (!occupe && video.videoWidth) {
     occupe = true;
-    try { await analyser(video, video.videoWidth, video.videoHeight); }
+    const d = new Date(), gps = gpsActuel();
+    try {
+      await analyser(video, video.videoWidth, video.videoHeight);
+      afficherInfos(d, gps);
+    }
     catch (e) { $("etat").textContent = "Erreur : " + e.message; }
     occupe = false;
   }
@@ -80,6 +121,7 @@ $("live").onclick = async () => {
     await video.play();
     $("live").textContent = "Direct : arrêter";
     const id = ++session;
+    suivreGps();
     await pret;
     boucle(id);
   } catch (e) { arreter(); $("etat").textContent = "Erreur : " + e.message; }
@@ -99,6 +141,10 @@ $("file").onchange = async e => {
     img.src = url;
     await img.decode();
     await analyser(img, img.naturalWidth, img.naturalHeight);
+    const x = await infosPhoto(f);
+    afficherInfos(x.DateTimeOriginal,
+      Number.isFinite(x.latitude) && Number.isFinite(x.longitude)
+        ? coord(x.latitude, x.longitude) + " (photo)" : "absent de la photo");
     $("etat").textContent = f.name;
   } catch (err) { $("etat").textContent = "Erreur : " + err.message; }
   finally { occupe = false; URL.revokeObjectURL(url); e.target.value = ""; }
