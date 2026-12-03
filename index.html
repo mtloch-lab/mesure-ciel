@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Mesure du ciel</title>
+<style>
+body{font-family:-apple-system,sans-serif;margin:0;padding:16px;background:#111;color:#eee;text-align:center}
+button,label{display:inline-block;font:inherit;padding:12px 16px;margin:4px;border:0;border-radius:10px;background:#2b6cb0;color:#fff}
+canvas{max-width:100%;max-height:65vh;margin-top:8px}
+#res{font-size:2.5rem;margin:8px}
+input,video{display:none}
+</style>
+</head>
+<body>
+<label>Analyser une photo<input id="file" type="file" accept="image/*"></label>
+<button id="live">Direct : démarrer</button>
+<div id="res">– %</div>
+<div id="etat">Chargement du modèle…</div>
+<canvas id="vue"></canvas>
+<video id="video" playsinline muted></video>
+<script type="module">
+import { pipeline } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3";
+const $ = id => document.getElementById(id);
+const vue = $("vue"), ctx = vue.getContext("2d"), video = $("video");
+let modele, flux = null, occupe = false, session = 0;
+
+const pret = pipeline("image-segmentation", "Xenova/segformer-b0-finetuned-ade-512-512")
+  .then(m => { modele = m; $("etat").textContent = "Prêt"; })
+  .catch(e => { $("etat").textContent = "Erreur de chargement : " + e.message; throw e; });
+
+async function analyser(source, l, h) {
+  const k = Math.min(1, 640 / Math.max(l, h));
+  const c = document.createElement("canvas");
+  c.width = Math.round(l * k); c.height = Math.round(h * k);
+  const cx = c.getContext("2d");
+  cx.drawImage(source, 0, 0, c.width, c.height);
+  const segments = await modele(c.toDataURL("image/jpeg", 0.92));
+  const ciel = segments.find(s => s.label === "sky");
+  const image = cx.getImageData(0, 0, c.width, c.height);
+  let n = 0;
+  if (ciel) {
+    const m = ciel.mask.data, d = image.data;
+    for (let i = 0; i < m.length; i++) {
+      if (m[i] > 127) {
+        n++;
+        d[4*i] *= 0.5; d[4*i+1] *= 0.5; d[4*i+2] *= 0.5; d[4*i] += 127;
+      }
+    }
+  }
+  vue.width = c.width; vue.height = c.height;
+  ctx.putImageData(image, 0, 0);
+  $("res").textContent = (100 * n / (c.width * c.height)).toFixed(1) + " %";
+}
+
+function arreter() {
+  session++;
+  if (flux) flux.getTracks().forEach(t => t.stop());
+  flux = null;
+  $("live").textContent = "Direct : démarrer";
+}
+
+async function boucle(id) {
+  if (id !== session) return;
+  if (!occupe && video.videoWidth) {
+    occupe = true;
+    try { await analyser(video, video.videoWidth, video.videoHeight); }
+    catch (e) { $("etat").textContent = "Erreur : " + e.message; }
+    occupe = false;
+  }
+  setTimeout(() => boucle(id), 200);
+}
+
+$("live").onclick = async () => {
+  if (flux) return arreter();
+  try {
+    flux = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+    video.srcObject = flux;
+    await video.play();
+    $("live").textContent = "Direct : arrêter";
+    const id = ++session;
+    await pret;
+    boucle(id);
+  } catch (e) { arreter(); $("etat").textContent = "Erreur : " + e.message; }
+};
+
+$("file").onchange = async e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  arreter();
+  $("etat").textContent = "Analyse…";
+  const url = URL.createObjectURL(f);
+  try {
+    await pret;
+    while (occupe) await new Promise(r => setTimeout(r, 100));
+    occupe = true;
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    await analyser(img, img.naturalWidth, img.naturalHeight);
+    $("etat").textContent = f.name;
+  } catch (err) { $("etat").textContent = "Erreur : " + err.message; }
+  finally { occupe = false; URL.revokeObjectURL(url); e.target.value = ""; }
+};
+</script>
+</body>
+</html>
