@@ -29,6 +29,7 @@ button:disabled{opacity:.4}
 </div>
 <canvas id="vue"></canvas>
 <div id="compte"></div>
+<small>Version 6</small>
 <div>
 <button id="export">Exporter vers Excel</button>
 <button id="annuler">Supprimer la dernière ligne</button>
@@ -75,12 +76,77 @@ const pret = pipeline("image-segmentation", "Xenova/segformer-b0-finetuned-ade-5
 
 const CLE = "mesures-ciel";
 const COLONNES = ["Nom du fichier image", "Date", "Heure", "Coordonnées GPS", "% de ciel", "SVF estimé"];
-let lignes = [], derniere = null, partCiel = 0, ExcelJS = null, vignettes = null;
+let lignes = [], derniere = null, partCiel = 0, vignettes = null;
 
-const chargementExcel = () => import("https://cdn.jsdelivr.net/npm/exceljs@4.4.0/+esm")
-  .then(m => { ExcelJS = m.default?.Workbook ? m.default : m; })
-  .catch(() => { $("etat").textContent = "Module Excel non chargé : vérifiez la connexion"; });
-chargementExcel();
+// Création du fichier .xlsx sans bibliothèque externe (archive ZIP non compressée).
+const TABLE_CRC = Array.from({ length: 256 }, (_, n) => {
+  for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1;
+  return n >>> 0;
+});
+function crc32(octets) {
+  let c = 0xffffffff;
+  for (const o of octets) c = TABLE_CRC[(c ^ o) & 255] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+function zip(fichiers) {
+  const enc = new TextEncoder(), corps = [], index = [];
+  let position = 0, tailleIndex = 0;
+  const entete = (taille, champs) => {
+    const v = new DataView(new ArrayBuffer(taille));
+    for (const [p, val, n] of champs) n === 2 ? v.setUint16(p, val, true) : v.setUint32(p, val, true);
+    return new Uint8Array(v.buffer);
+  };
+  for (const [nom, contenu] of fichiers) {
+    const n = enc.encode(nom), d = typeof contenu === "string" ? enc.encode(contenu) : contenu, crc = crc32(d);
+    const local = entete(30, [[0, 0x04034b50], [4, 20, 2], [12, 33, 2], [14, crc], [18, d.length], [22, d.length], [26, n.length, 2]]);
+    const central = entete(46, [[0, 0x02014b50], [4, 20, 2], [6, 20, 2], [14, 33, 2], [16, crc], [20, d.length], [24, d.length], [28, n.length, 2], [42, position]]);
+    corps.push(local, n, d); index.push(central, n);
+    position += 30 + n.length + d.length; tailleIndex += 46 + n.length;
+  }
+  const fin = entete(22, [[0, 0x06054b50], [8, fichiers.length, 2], [10, fichiers.length, 2], [12, tailleIndex], [16, position]]);
+  return new Blob([...corps, ...index, fin]);
+}
+function creerXlsx(titres, lignes) {
+  const X = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+  const R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+  const P = "http://schemas.openxmlformats.org/package/2006/relationships";
+  const T = "application/vnd.openxmlformats-officedocument.";
+  const ech = t => String(t).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const rels = l => X + `<Relationships xmlns="${P}">` + l.map(([type, cible], i) => `<Relationship Id="rId${i + 1}" Type="${R}/${type}" Target="${cible}"/>`).join("") + "</Relationships>";
+  const cellule = (v, col, rang, style = 0) => typeof v === "number"
+    ? `<c r="${col}${rang}" s="${style}"><v>${v}</v></c>`
+    : `<c r="${col}${rang}" t="inlineStr"><is><t>${ech(v)}</t></is></c>`;
+  const medias = [], ancres = [];
+  const rangees = lignes.map((l, i) => {
+    const rang = i + 2, v = l[6];
+    let cellules = l.slice(0, 6).map((x, j) => cellule(x, "ABCDEF"[j], rang, j === 4 ? 1 : j === 5 ? 2 : 0)).join("");
+    if (!v) return `<row r="${rang}">${cellules}${cellule("pas d'image", "G", rang)}</row>`;
+    const k = Math.min(200 / v.l, 150 / v.h), w = Math.round(v.l * k), h = Math.round(v.h * k);
+    [v.photo, v.masque].forEach((url, j) => {
+      medias.push(Uint8Array.from(atob(url.split(",")[1]), c => c.charCodeAt(0)));
+      const n = medias.length;
+      const point = (c, x, y) => `<xdr:col>${c}</xdr:col><xdr:colOff>${x * 9525}</xdr:colOff><xdr:row>${i + 1}</xdr:row><xdr:rowOff>${y * 9525}</xdr:rowOff>`;
+      ancres.push(`<xdr:twoCellAnchor editAs="twoCell"><xdr:from>${point(6 + j, 4, 4)}</xdr:from><xdr:to>${point(6 + j, 4 + w, 4 + h)}</xdr:to><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="${n + 1}" name="Image ${n}"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId${n}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${w * 9525}" cy="${h * 9525}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:twoCellAnchor>`);
+    });
+    return `<row r="${rang}" ht="${(h + 8) * 0.75}" customHeight="1">${cellules}</row>`;
+  }).join("");
+  const largeurs = [32, 12, 10, 30, 12, 12, 30, 30].map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join("");
+  const dessin = medias.length > 0;
+  const f = [
+    ["[Content_Types].xml", X + `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="jpeg" ContentType="image/jpeg"/><Override PartName="/xl/workbook.xml" ContentType="${T}spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${T}spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="${T}spreadsheetml.styles+xml"/>${dessin ? `<Override PartName="/xl/drawings/drawing1.xml" ContentType="${T}drawing+xml"/>` : ""}</Types>`],
+    ["_rels/.rels", rels([["officeDocument", "xl/workbook.xml"]])],
+    ["xl/workbook.xml", X + `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="${R}"><sheets><sheet name="Mesures" sheetId="1" r:id="rId1"/></sheets></workbook>`],
+    ["xl/_rels/workbook.xml.rels", rels([["worksheet", "worksheets/sheet1.xml"], ["styles", "styles.xml"]])],
+    ["xl/styles.xml", X + '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="0.0"/></numFmts><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="3"><xf/><xf numFmtId="164" applyNumberFormat="1"/><xf numFmtId="2" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'],
+    ["xl/worksheets/sheet1.xml", X + `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="${R}"><cols>${largeurs}</cols><sheetData><row r="1">${titres.map((t, i) => cellule(t, "ABCDEFGH"[i], 1)).join("")}</row>${rangees}</sheetData>${dessin ? '<drawing r:id="rId1"/>' : ""}</worksheet>`]
+  ];
+  if (dessin) f.push(
+    ["xl/worksheets/_rels/sheet1.xml.rels", rels([["drawing", "../drawings/drawing1.xml"]])],
+    ["xl/drawings/drawing1.xml", X + `<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="${R}">${ancres.join("")}</xdr:wsDr>`],
+    ["xl/drawings/_rels/drawing1.xml.rels", rels(medias.map((_, i) => ["image", `../media/image${i + 1}.jpeg`]))],
+    ...medias.map((m, i) => [`xl/media/image${i + 1}.jpeg`, m]));
+  return zip(f);
+}
 
 // Les images sont trop volumineuses pour localStorage : le tableau est gardé dans IndexedDB.
 const base = new Promise((ok, ko) => {
@@ -144,26 +210,8 @@ $("vider").onclick = () => {
 
 $("export").onclick = async () => {
   if (!lignes.length) { $("etat").textContent = "Aucune ligne à exporter"; return; }
-  if (!ExcelJS) { $("etat").textContent = "Chargement du module Excel, appuyez de nouveau"; chargementExcel(); return; }
   try {
-    const classeur = new ExcelJS.Workbook();
-    const feuille = classeur.addWorksheet("Mesures");
-    feuille.columns = [...COLONNES, "Image", "Image avec masque"]
-      .map((header, i) => ({ header, width: [32, 12, 10, 30, 12, 12, 30, 30][i] }));
-    lignes.forEach((l, i) => {
-      const rang = feuille.addRow(l.slice(0, 6));
-      rang.getCell(5).numFmt = "0.0";
-      rang.getCell(6).numFmt = "0.00";
-      const v = l[6];
-      if (!v) return;
-      const k = Math.min(200 / v.l, 150 / v.h);
-      rang.height = v.h * k * 0.75 + 6;
-      [v.photo, v.masque].forEach((donnees, j) => {
-        const id = classeur.addImage({ base64: donnees, extension: "jpeg" });
-        feuille.addImage(id, { tl: { col: 6 + j + 0.02, row: i + 1.02 }, ext: { width: v.l * k, height: v.h * k }, editAs: "oneCell" });
-      });
-    });
-    const contenu = await classeur.xlsx.writeBuffer();
+    const contenu = creerXlsx([...COLONNES, "Image", "Image avec masque"], lignes);
     const nom = "mesures_ciel_" + new Date().toLocaleDateString("sv-SE") + ".xlsx";
     const fichier = new File([contenu], nom,
       { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
