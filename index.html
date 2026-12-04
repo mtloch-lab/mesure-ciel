@@ -75,20 +75,45 @@ const pret = pipeline("image-segmentation", "Xenova/segformer-b0-finetuned-ade-5
 
 const CLE = "mesures-ciel";
 const COLONNES = ["Nom du fichier image", "Date", "Heure", "Coordonnées GPS", "% de ciel", "SVF estimé"];
-let lignes = [], derniere = null, partCiel = 0, XLSX = null;
-try { lignes = JSON.parse(localStorage.getItem(CLE)) || []; } catch {}
+let lignes = [], derniere = null, partCiel = 0, ExcelJS = null, vignettes = null;
 
-const chargementXlsx = () => import("https://cdn.jsdelivr.net/npm/xlsx@0.18.5/+esm")
-  .then(m => { XLSX = m.default?.utils ? m.default : m; })
+const chargementExcel = () => import("https://cdn.jsdelivr.net/npm/exceljs@4.4.0/+esm")
+  .then(m => { ExcelJS = m.default?.Workbook ? m.default : m; })
   .catch(() => { $("etat").textContent = "Module Excel non chargé : vérifiez la connexion"; });
-chargementXlsx();
+chargementExcel();
 
-function sauver() {
-  $("compte").textContent = "Lignes enregistrées : " + lignes.length;
-  try { localStorage.setItem(CLE, JSON.stringify(lignes)); }
+// Les images sont trop volumineuses pour localStorage : le tableau est gardé dans IndexedDB.
+const base = new Promise((ok, ko) => {
+  const q = indexedDB.open(CLE, 1);
+  q.onupgradeneeded = () => q.result.createObjectStore("t");
+  q.onsuccess = () => ok(q.result);
+  q.onerror = () => ko(q.error);
+});
+
+async function stocker(mode, action) {
+  const db = await base;
+  return new Promise((ok, ko) => {
+    const t = db.transaction("t", mode), q = action(t.objectStore("t"));
+    t.oncomplete = () => ok(q.result);
+    t.onerror = t.onabort = () => ko(t.error);
+  });
+}
+
+const compter = () => { $("compte").textContent = "Lignes enregistrées : " + lignes.length; };
+
+const lecture = (async () => {
+  try {
+    lignes = (await stocker("readonly", o => o.get("lignes")))
+      || JSON.parse(localStorage.getItem(CLE)) || [];
+  } catch {}
+  compter();
+})();
+
+async function sauver() {
+  compter();
+  try { await stocker("readwrite", o => o.put(lignes, "lignes")); }
   catch { $("compte").textContent += " (non sauvegardées : exportez avant de fermer)"; }
 }
-sauver();
 
 const mesure = (nom, d, gps, part) => [
   nom,
@@ -99,13 +124,13 @@ const mesure = (nom, d, gps, part) => [
   Math.round(part * 100) / 100
 ];
 
-function ajouter(ligne) { lignes.push(ligne); sauver(); }
+async function ajouter(ligne, images) { await lecture; lignes.push([...ligne, images]); await sauver(); }
 
 $("capture").onclick = () => {
   if (!derniere) return;
-  const [d, gps, part] = derniere;
+  const [d, gps, part, images] = derniere;
   const h = [d.getHours(), d.getMinutes(), d.getSeconds()].map(x => String(x).padStart(2, "0")).join("-");
-  ajouter(mesure("direct_" + d.toLocaleDateString("sv-SE") + "_" + h, d, gps.includes("±") ? gps.split(" (")[0] : "", part));
+  ajouter(mesure("direct_" + d.toLocaleDateString("sv-SE") + "_" + h, d, gps.includes("±") ? gps.split(" (")[0] : "", part), images);
   $("etat").textContent = "Mesure enregistrée";
 };
 
@@ -119,18 +144,28 @@ $("vider").onclick = () => {
 
 $("export").onclick = async () => {
   if (!lignes.length) { $("etat").textContent = "Aucune ligne à exporter"; return; }
-  if (!XLSX) { $("etat").textContent = "Chargement du module Excel, appuyez de nouveau"; chargementXlsx(); return; }
+  if (!ExcelJS) { $("etat").textContent = "Chargement du module Excel, appuyez de nouveau"; chargementExcel(); return; }
   try {
-    const feuille = XLSX.utils.aoa_to_sheet([COLONNES, ...lignes]);
-    feuille["!cols"] = [28, 12, 10, 30, 12, 12].map(wch => ({ wch }));
-    for (let i = 2; i <= lignes.length + 1; i++) {
-      feuille["E" + i].z = "0.0";
-      feuille["F" + i].z = "0.00";
-    }
-    const classeur = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(classeur, feuille, "Mesures");
+    const classeur = new ExcelJS.Workbook();
+    const feuille = classeur.addWorksheet("Mesures");
+    feuille.columns = [...COLONNES, "Image", "Image avec masque"]
+      .map((header, i) => ({ header, width: [32, 12, 10, 30, 12, 12, 30, 30][i] }));
+    lignes.forEach((l, i) => {
+      const rang = feuille.addRow(l.slice(0, 6));
+      rang.getCell(5).numFmt = "0.0";
+      rang.getCell(6).numFmt = "0.00";
+      const v = l[6];
+      if (!v) return;
+      const k = Math.min(200 / v.l, 150 / v.h);
+      rang.height = v.h * k * 0.75 + 6;
+      [v.photo, v.masque].forEach((donnees, j) => {
+        const id = classeur.addImage({ base64: donnees, extension: "jpeg" });
+        feuille.addImage(id, { tl: { col: 6 + j + 0.02, row: i + 1.02 }, ext: { width: v.l * k, height: v.h * k }, editAs: "oneCell" });
+      });
+    });
+    const contenu = await classeur.xlsx.writeBuffer();
     const nom = "mesures_ciel_" + new Date().toLocaleDateString("sv-SE") + ".xlsx";
-    const fichier = new File([XLSX.write(classeur, { bookType: "xlsx", type: "array" })], nom,
+    const fichier = new File([contenu], nom,
       { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
     if (navigator.canShare?.({ files: [fichier] })) await navigator.share({ files: [fichier] });
     else {
@@ -164,6 +199,7 @@ async function analyser(source, l, h) {
   }
   vue.width = c.width; vue.height = c.height;
   ctx.putImageData(image, 0, 0);
+  vignettes = { photo: c.toDataURL("image/jpeg", 0.8), masque: vue.toDataURL("image/jpeg", 0.8), l: c.width, h: c.height };
   const part = n / (c.width * c.height);
   partCiel = part;
   $("res").textContent = (100 * part).toFixed(1).replace(".", ",") + " % de ciel";
@@ -188,7 +224,7 @@ async function boucle(id) {
     try {
       await analyser(video, video.videoWidth, video.videoHeight);
       afficherInfos(d, gps);
-      if (id === session) { derniere = [d, gps, partCiel]; $("capture").disabled = false; }
+      if (id === session) { derniere = [d, gps, partCiel, vignettes]; $("capture").disabled = false; }
     }
     catch (e) { $("etat").textContent = "Erreur : " + e.message; }
     occupe = false;
@@ -228,7 +264,7 @@ $("file").onchange = async e => {
     const aGps = Number.isFinite(x.latitude) && Number.isFinite(x.longitude);
     const lieu = aGps ? coord(x.latitude, x.longitude) : "";
     afficherInfos(x.DateTimeOriginal, aGps ? lieu + " (photo)" : "absent de la photo");
-    ajouter(mesure(f.name, x.DateTimeOriginal, lieu, partCiel));
+    await ajouter(mesure(f.name, x.DateTimeOriginal, lieu, partCiel), vignettes);
     $("etat").textContent = f.name + " : ligne ajoutée";
   } catch (err) { $("etat").textContent = "Erreur : " + err.message; }
   finally { occupe = false; URL.revokeObjectURL(url); e.target.value = ""; }
