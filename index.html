@@ -13,6 +13,8 @@ canvas{max-width:100%;max-height:65vh;margin-top:8px}
 #svf{font-size:1.5rem;margin-bottom:8px}
 input,video{display:none}
 button:disabled{opacity:.4}
+#titre{display:block;box-sizing:border-box;width:100%;font:inherit;padding:12px;margin:8px 0 4px;border-radius:10px;border:1px solid #666;background:#222;color:#eee}
+#apercu{font-size:.85rem;opacity:.7;overflow-wrap:anywhere}
 </style>
 </head>
 <body>
@@ -23,6 +25,7 @@ button:disabled{opacity:.4}
 <div id="date">Date : –</div>
 <div id="heure">Heure : –</div>
 <div id="gps">GPS : –</div>
+<div id="adresse">Adresse : –</div>
 <div id="etat">Chargement du modèle…</div>
 <div>
 <button id="capture" disabled>Enregistrer la mesure</button>
@@ -30,8 +33,10 @@ button:disabled{opacity:.4}
 <canvas id="vue"></canvas>
 <div id="compte"></div>
 <div><button id="hq" disabled>Enregistrer les images HQ (0)</button></div>
-<small>Version 7</small>
+<small>Version 9 – développé par mael.lochouarn</small>
 <div>
+<input id="titre" type="text" maxlength="60" placeholder="Quartier ou projet (facultatif)" aria-label="Complément du nom du fichier Excel">
+<div id="apercu"></div>
 <button id="export">Exporter vers Excel</button>
 <button id="annuler">Supprimer la dernière ligne</button>
 <button id="vider">Vider le tableau</button>
@@ -76,7 +81,7 @@ const pret = pipeline("image-segmentation", "Xenova/segformer-b0-finetuned-ade-5
   .catch(e => { $("etat").textContent = "Erreur de chargement : " + e.message; throw e; });
 
 const CLE = "mesures-ciel";
-const COLONNES = ["Nom du fichier image", "Date", "Heure", "Coordonnées GPS", "% de ciel", "SVF estimé"];
+const COLONNES = ["Nom du fichier image", "Date", "Heure", "Coordonnées GPS", "Adresse", "% de ciel", "SVF estimé"];
 let lignes = [], derniere = null, partCiel = 0, vignettes = null, hqCourant = null, attente = [];
 
 // Création du fichier .xlsx sans bibliothèque externe (archive ZIP non compressée).
@@ -119,19 +124,19 @@ function creerXlsx(titres, lignes) {
     : `<c r="${col}${rang}" t="inlineStr"><is><t>${ech(v)}</t></is></c>`;
   const medias = [], ancres = [];
   const rangees = lignes.map((l, i) => {
-    const rang = i + 2, v = l[6];
-    let cellules = l.slice(0, 6).map((x, j) => cellule(x, "ABCDEF"[j], rang, j === 4 ? 1 : j === 5 ? 2 : 0)).join("");
-    if (!v) return `<row r="${rang}">${cellules}${cellule("pas d'image", "G", rang)}</row>`;
+    const rang = i + 2, v = l[7];
+    let cellules = l.slice(0, 7).map((x, j) => cellule(x, "ABCDEFG"[j], rang, j === 5 ? 1 : j === 6 ? 2 : 0)).join("");
+    if (!v) return `<row r="${rang}">${cellules}${cellule("pas d'image", "H", rang)}</row>`;
     const k = Math.min(200 / v.l, 150 / v.h), w = Math.round(v.l * k), h = Math.round(v.h * k);
     [v.photo, v.masque].forEach((url, j) => {
       medias.push(Uint8Array.from(atob(url.split(",")[1]), c => c.charCodeAt(0)));
       const n = medias.length;
       const point = (c, x, y) => `<xdr:col>${c}</xdr:col><xdr:colOff>${x * 9525}</xdr:colOff><xdr:row>${i + 1}</xdr:row><xdr:rowOff>${y * 9525}</xdr:rowOff>`;
-      ancres.push(`<xdr:twoCellAnchor editAs="twoCell"><xdr:from>${point(6 + j, 4, 4)}</xdr:from><xdr:to>${point(6 + j, 4 + w, 4 + h)}</xdr:to><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="${n + 1}" name="Image ${n}"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId${n}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${w * 9525}" cy="${h * 9525}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:twoCellAnchor>`);
+      ancres.push(`<xdr:twoCellAnchor editAs="twoCell"><xdr:from>${point(7 + j, 4, 4)}</xdr:from><xdr:to>${point(7 + j, 4 + w, 4 + h)}</xdr:to><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="${n + 1}" name="Image ${n}"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId${n}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${w * 9525}" cy="${h * 9525}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:twoCellAnchor>`);
     });
     return `<row r="${rang}" ht="${(h + 8) * 0.75}" customHeight="1">${cellules}</row>`;
   }).join("");
-  const largeurs = [32, 12, 10, 30, 12, 12, 30, 30].map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join("");
+  const largeurs = [32, 12, 10, 30, 45, 12, 12, 30, 30].map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join("");
   const dessin = medias.length > 0;
   const f = [
     ["[Content_Types].xml", X + `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="jpeg" ContentType="image/jpeg"/><Override PartName="/xl/workbook.xml" ContentType="${T}spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${T}spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="${T}spreadsheetml.styles+xml"/>${dessin ? `<Override PartName="/xl/drawings/drawing1.xml" ContentType="${T}drawing+xml"/>` : ""}</Types>`],
@@ -139,7 +144,7 @@ function creerXlsx(titres, lignes) {
     ["xl/workbook.xml", X + `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="${R}"><sheets><sheet name="Mesures" sheetId="1" r:id="rId1"/></sheets></workbook>`],
     ["xl/_rels/workbook.xml.rels", rels([["worksheet", "worksheets/sheet1.xml"], ["styles", "styles.xml"]])],
     ["xl/styles.xml", X + '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="0.0"/></numFmts><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="3"><xf/><xf numFmtId="164" applyNumberFormat="1"/><xf numFmtId="2" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'],
-    ["xl/worksheets/sheet1.xml", X + `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="${R}"><cols>${largeurs}</cols><sheetData><row r="1">${titres.map((t, i) => cellule(t, "ABCDEFGH"[i], 1)).join("")}</row>${rangees}</sheetData>${dessin ? '<drawing r:id="rId1"/>' : ""}</worksheet>`]
+    ["xl/worksheets/sheet1.xml", X + `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="${R}"><cols>${largeurs}</cols><sheetData><row r="1">${titres.map((t, i) => cellule(t, "ABCDEFGHI"[i], 1)).join("")}</row>${rangees}</sheetData>${dessin ? '<drawing r:id="rId1"/>' : ""}</worksheet>`]
   ];
   if (dessin) f.push(
     ["xl/worksheets/_rels/sheet1.xml.rels", rels([["drawing", "../drawings/drawing1.xml"]])],
@@ -191,7 +196,10 @@ const mesure = (nom, d, gps, part) => [
   Math.round(part * 100) / 100
 ];
 
-async function ajouter(ligne, images) { await lecture; lignes.push([...ligne, images]); await sauver(); }
+async function ajouter(ligne, images) {
+  const a = await chercherAdresse(ligne[3]);
+  await lecture; lignes.push([...ligne, images, a]); await sauver();
+}
 
 $("capture").onclick = async () => {
   if (!derniere) return;
@@ -219,8 +227,10 @@ $("vider").onclick = () => {
 $("export").onclick = async () => {
   if (!lignes.length) { $("etat").textContent = "Aucune ligne à exporter"; return; }
   try {
-    const contenu = creerXlsx([...COLONNES, "Image", "Image avec masque"], lignes);
-    const nom = "mesures_ciel_" + new Date().toLocaleDateString("sv-SE") + ".xlsx";
+    const contenu = creerXlsx([...COLONNES, "Image", "Image avec masque"],
+      lignes.map(l => [...l.slice(0, 4), l[7] || "", l[4], l[5], l[6]]));
+    const nom = nomExcel();
+    apercu();
     const fichier = new File([contenu], nom,
       { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
     if (navigator.canShare?.({ files: [fichier] })) await navigator.share({ files: [fichier] });
@@ -292,6 +302,48 @@ $("hq").onclick = async () => {
   }
 };
 
+// Adresse la plus proche des coordonnées (service de géocodage de l'IGN, France)
+const adresses = new Map();
+function chercherAdresse(gps) {
+  const m = gps.match(/(-?\d+\.\d+), (-?\d+\.\d+)/);
+  if (!m) return Promise.resolve("");
+  const lat = Number(m[1]).toFixed(5), lon = Number(m[2]).toFixed(5), cle = lat + "," + lon;
+  if (!adresses.has(cle)) {
+    const arret = new AbortController(), delai = setTimeout(() => arret.abort(), 6000);
+    adresses.set(cle, fetch(`https://data.geopf.fr/geocodage/reverse?lon=${lon}&lat=${lat}&index=address&limit=1`, { signal: arret.signal })
+      .then(rep => { if (!rep.ok) throw new Error(rep.status); return rep.json(); })
+      .then(j => {
+        const a = j.features?.[0]?.properties;
+        return a ? [a.name, [a.postcode, a.city].filter(Boolean).join(" ")].filter(Boolean).join(", ") : "";
+      })
+      .catch(() => { adresses.delete(cle); return ""; })
+      .finally(() => clearTimeout(delai)));
+  }
+  return adresses.get(cle);
+}
+
+let dernierAppel = 0, demandeAdresse = 0;
+async function afficherAdresse(gps, immediat) {
+  if (!immediat && (!/\d/.test(gps) || Date.now() - dernierAppel < 5000)) return;
+  if (/\d/.test(gps)) dernierAppel = Date.now();
+  const n = ++demandeAdresse;
+  const a = await chercherAdresse(gps);
+  if (n === demandeAdresse) $("adresse").textContent = "Adresse : " + (a || "non disponible");
+}
+
+function nomExcel() {
+  const texte = $("titre").value.normalize("NFC")
+    .replace(/[^\p{L}\p{N} _-]+/gu, " ").trim().replace(/\s+/g, "-");
+  return "mesures_ciel_" + new Date().toLocaleDateString("sv-SE") + (texte ? "_" + texte : "") + ".xlsx";
+}
+const apercu = () => { $("apercu").textContent = "Fichier : " + nomExcel(); };
+try { $("titre").value = localStorage.getItem("titre-ciel") || ""; } catch {}
+$("titre").oninput = () => {
+  apercu();
+  try { localStorage.setItem("titre-ciel", $("titre").value); } catch {}
+};
+apercu();
+
 async function analyser(source, l, h) {
   const k = Math.min(1, 640 / Math.max(l, h));
   const c = document.createElement("canvas");
@@ -349,6 +401,7 @@ async function boucle(id) {
     try {
       await analyser(video, video.videoWidth, video.videoHeight);
       afficherInfos(d, gps);
+      afficherAdresse(gps);
       if (id === session) { derniere = [d, gps, partCiel, vignettes, hqCourant]; $("capture").disabled = false; }
     }
     catch (e) { $("etat").textContent = "Erreur : " + e.message; }
@@ -389,6 +442,7 @@ $("file").onchange = async e => {
     const aGps = Number.isFinite(x.latitude) && Number.isFinite(x.longitude);
     const lieu = aGps ? coord(x.latitude, x.longitude) : "";
     afficherInfos(x.DateTimeOriginal, aGps ? lieu + " (photo)" : "absent de la photo");
+    afficherAdresse(lieu, true);
     const base = f.name.replace(/\.[^.]+$/, "") + "_" + horodatage(new Date());
     await ajouter(mesure(base, x.DateTimeOriginal, lieu, partCiel), vignettes);
     await preparerHq(base, hqCourant, f);
