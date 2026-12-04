@@ -29,7 +29,8 @@ button:disabled{opacity:.4}
 </div>
 <canvas id="vue"></canvas>
 <div id="compte"></div>
-<small>Version 6</small>
+<div><button id="hq" disabled>Enregistrer les images HQ (0)</button></div>
+<small>Version 7</small>
 <div>
 <button id="export">Exporter vers Excel</button>
 <button id="annuler">Supprimer la dernière ligne</button>
@@ -76,7 +77,7 @@ const pret = pipeline("image-segmentation", "Xenova/segformer-b0-finetuned-ade-5
 
 const CLE = "mesures-ciel";
 const COLONNES = ["Nom du fichier image", "Date", "Heure", "Coordonnées GPS", "% de ciel", "SVF estimé"];
-let lignes = [], derniere = null, partCiel = 0, vignettes = null;
+let lignes = [], derniere = null, partCiel = 0, vignettes = null, hqCourant = null, attente = [];
 
 // Création du fichier .xlsx sans bibliothèque externe (archive ZIP non compressée).
 const TABLE_CRC = Array.from({ length: 256 }, (_, n) => {
@@ -192,12 +193,19 @@ const mesure = (nom, d, gps, part) => [
 
 async function ajouter(ligne, images) { await lecture; lignes.push([...ligne, images]); await sauver(); }
 
-$("capture").onclick = () => {
+$("capture").onclick = async () => {
   if (!derniere) return;
-  const [d, gps, part, images] = derniere;
-  const h = [d.getHours(), d.getMinutes(), d.getSeconds()].map(x => String(x).padStart(2, "0")).join("-");
-  ajouter(mesure("direct_" + d.toLocaleDateString("sv-SE") + "_" + h, d, gps.includes("±") ? gps.split(" (")[0] : "", part), images);
-  $("etat").textContent = "Mesure enregistrée";
+  const [d, gps, part, images, hq] = derniere;
+  const base = "direct_" + horodatage(d);
+  const ligne = mesure(base, d, gps.includes("±") ? gps.split(" (")[0] : "", part);
+  $("capture").disabled = true;
+  try {
+    const preparation = preparerHq(base, hq); // copie les pixels avant l'image suivante
+    await ajouter(ligne, images);
+    await preparation;
+    $("etat").textContent = "Mesure enregistrée";
+  } catch (e) { $("etat").textContent = "Erreur : " + e.message; }
+  $("capture").disabled = !derniere;
 };
 
 $("annuler").onclick = () => {
@@ -226,28 +234,97 @@ $("export").onclick = async () => {
   }
 };
 
+const enJpeg = c => new Promise((ok, ko) => c.toBlob(b => b ? ok(b) : ko(new Error("image trop grande")), "image/jpeg", 0.95));
+
+function compterHq() {
+  $("hq").textContent = "Enregistrer les images HQ (" + attente.length + ")";
+  $("hq").disabled = !attente.length;
+}
+
+const lectureHq = (async () => {
+  try { attente = (await stocker("readonly", o => o.get("hq"))) || []; } catch {}
+  compterHq();
+})();
+
+async function garderHq() {
+  compterHq();
+  try { await stocker("readwrite", o => o.put(attente, "hq")); }
+  catch { $("etat").textContent = "Mémoire insuffisante : enregistrez les images HQ maintenant"; }
+}
+
+const horodatage = d => d.toLocaleDateString("sv-SE") + "_" + d.toTimeString().slice(0, 8).replaceAll(":", "-") + "-" + String(d.getMilliseconds()).padStart(3, "0");
+
+// Prépare les deux images (sans et avec masque) ; "original" est le fichier importé, conservé tel quel.
+async function preparerHq(base, hq, original) {
+  const { plein, calque } = hq;
+  const m = document.createElement("canvas");
+  m.width = plein.width; m.height = plein.height;
+  const mx = m.getContext("2d");
+  mx.drawImage(plein, 0, 0);
+  const sans = original ? null : enJpeg(plein);
+  mx.drawImage(calque, 0, 0, m.width, m.height);
+  const [a, b] = await Promise.all([sans, enJpeg(m)]);
+  m.width = 0;
+  const ext = original ? (original.name.match(/\.[^.]+$/)?.[0] || ".jpg") : ".jpg";
+  await lectureHq;
+  attente.push(
+    { nom: base + "_sans_masque" + ext, blob: original ? original.slice(0, original.size, original.type) : a },
+    { nom: base + "_avec_masque.jpg", blob: b });
+  await garderHq();
+}
+
+$("hq").onclick = async () => {
+  const lot = attente.slice(0, 10);
+  const fichiers = lot.map(x => new File([x.blob], x.nom, { type: x.blob.type || "image/jpeg" }));
+  try {
+    if (navigator.canShare?.({ files: fichiers })) await navigator.share({ files: fichiers });
+    else for (const f of fichiers) {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(f); a.download = f.name; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    }
+    if (confirm("Les " + lot.length + " images sont-elles bien enregistrées ? OK les retire de la liste d'attente.")) {
+      attente.splice(0, lot.length);
+      await garderHq();
+    }
+  } catch (e) {
+    if (e.name !== "AbortError") $("etat").textContent = "Erreur d'enregistrement : " + e.message;
+  }
+};
+
 async function analyser(source, l, h) {
   const k = Math.min(1, 640 / Math.max(l, h));
   const c = document.createElement("canvas");
   c.width = Math.round(l * k); c.height = Math.round(h * k);
+  const q = Math.min(1, Math.sqrt(16700000 / (l * h)));
+  const plein = document.createElement("canvas");
+  plein.width = Math.floor(l * q); plein.height = Math.floor(h * q);
+  plein.getContext("2d").drawImage(source, 0, 0, plein.width, plein.height);
   const cx = c.getContext("2d");
-  cx.drawImage(source, 0, 0, c.width, c.height);
+  cx.drawImage(plein, 0, 0, c.width, c.height);
   const segments = await modele(c.toDataURL("image/jpeg", 0.92));
   const ciel = segments.find(s => s.label === "sky");
   const image = cx.getImageData(0, 0, c.width, c.height);
   let n = 0;
+  const calque = document.createElement("canvas");
+  calque.width = c.width; calque.height = c.height;
+  const kx = calque.getContext("2d"), rouge = kx.createImageData(c.width, c.height);
   if (ciel) {
     const m = ciel.mask.data, d = image.data;
     for (let i = 0; i < m.length; i++) {
       if (m[i] > 127) {
         n++;
+        rouge.data[4*i] = 254; rouge.data[4*i+3] = 128;
         d[4*i] *= 0.5; d[4*i+1] *= 0.5; d[4*i+2] *= 0.5; d[4*i] += 127;
       }
     }
   }
+  kx.putImageData(rouge, 0, 0);
   vue.width = c.width; vue.height = c.height;
   ctx.putImageData(image, 0, 0);
   vignettes = { photo: c.toDataURL("image/jpeg", 0.8), masque: vue.toDataURL("image/jpeg", 0.8), l: c.width, h: c.height };
+  if (hqCourant) hqCourant.plein.width = 0; // libère la mémoire de l'image précédente
+  hqCourant = { plein, calque };
   const part = n / (c.width * c.height);
   partCiel = part;
   $("res").textContent = (100 * part).toFixed(1).replace(".", ",") + " % de ciel";
@@ -272,7 +349,7 @@ async function boucle(id) {
     try {
       await analyser(video, video.videoWidth, video.videoHeight);
       afficherInfos(d, gps);
-      if (id === session) { derniere = [d, gps, partCiel, vignettes]; $("capture").disabled = false; }
+      if (id === session) { derniere = [d, gps, partCiel, vignettes, hqCourant]; $("capture").disabled = false; }
     }
     catch (e) { $("etat").textContent = "Erreur : " + e.message; }
     occupe = false;
@@ -283,7 +360,7 @@ async function boucle(id) {
 $("live").onclick = async () => {
   if (flux) return arreter();
   try {
-    flux = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+    flux = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: { ideal: 3840 }, height: { ideal: 2160 } } });
     video.srcObject = flux;
     await video.play();
     $("live").textContent = "Direct : arrêter";
@@ -312,7 +389,9 @@ $("file").onchange = async e => {
     const aGps = Number.isFinite(x.latitude) && Number.isFinite(x.longitude);
     const lieu = aGps ? coord(x.latitude, x.longitude) : "";
     afficherInfos(x.DateTimeOriginal, aGps ? lieu + " (photo)" : "absent de la photo");
-    await ajouter(mesure(f.name, x.DateTimeOriginal, lieu, partCiel), vignettes);
+    const base = f.name.replace(/\.[^.]+$/, "") + "_" + horodatage(new Date());
+    await ajouter(mesure(base, x.DateTimeOriginal, lieu, partCiel), vignettes);
+    await preparerHq(base, hqCourant, f);
     $("etat").textContent = f.name + " : ligne ajoutée";
   } catch (err) { $("etat").textContent = "Erreur : " + err.message; }
   finally { occupe = false; URL.revokeObjectURL(url); e.target.value = ""; }
