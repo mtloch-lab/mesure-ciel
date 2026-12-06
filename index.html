@@ -14,6 +14,7 @@ canvas{max-width:100%;max-height:65vh;margin-top:8px}
 input,video{display:none}
 button:disabled{opacity:.4}
 #titre{display:block;box-sizing:border-box;width:100%;font:inherit;padding:12px;margin:8px 0 4px;border-radius:10px;border:1px solid #666;background:#222;color:#eee}
+#version{margin:24px 0 0;opacity:.7}
 #apercu{font-size:.85rem;opacity:.7;overflow-wrap:anywhere}
 </style>
 </head>
@@ -32,8 +33,10 @@ button:disabled{opacity:.4}
 </div>
 <canvas id="vue"></canvas>
 <div id="compte"></div>
-<div><button id="hq" disabled>Enregistrer les images HQ (0)</button></div>
-<small>Version 9 – développé par mael.lochouarn</small>
+<div>
+<button id="hq" disabled>Enregistrer les images HQ (0)</button>
+<button id="videhq" disabled>Vider les images HQ en attente</button>
+</div>
 <div>
 <input id="titre" type="text" maxlength="60" placeholder="Quartier ou projet (facultatif)" aria-label="Complément du nom du fichier Excel">
 <div id="apercu"></div>
@@ -42,6 +45,7 @@ button:disabled{opacity:.4}
 <button id="vider">Vider le tableau</button>
 </div>
 <video id="video" playsinline muted></video>
+<p id="version"><small>Version 10 – développé par mael.lochouarn</small></p>
 <script type="module">
 import { pipeline } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3";
 const $ = id => document.getElementById(id);
@@ -248,7 +252,7 @@ const enJpeg = c => new Promise((ok, ko) => c.toBlob(b => b ? ok(b) : ko(new Err
 
 function compterHq() {
   $("hq").textContent = "Enregistrer les images HQ (" + attente.length + ")";
-  $("hq").disabled = !attente.length;
+  $("hq").disabled = $("videhq").disabled = !attente.length;
 }
 
 const lectureHq = (async () => {
@@ -282,6 +286,14 @@ async function preparerHq(base, hq, original) {
     { nom: base + "_avec_masque.jpg", blob: b });
   await garderHq();
 }
+
+$("videhq").onclick = async () => {
+  if (!attente.length) return;
+  if (!confirm("Supprimer les " + attente.length + " images HQ en attente ? Elles ne pourront plus être enregistrées.")) return;
+  attente = [];
+  await garderHq();
+  $("etat").textContent = "Images HQ en attente supprimées";
+};
 
 $("hq").onclick = async () => {
   const lot = attente.slice(0, 10);
