@@ -11,7 +11,8 @@ button,label{display:inline-block;font:inherit;padding:12px 16px;margin:4px;bord
 canvas{max-width:100%;max-height:65vh;margin-top:8px}
 #res{font-size:2.5rem;margin:8px}
 #svf{font-size:1.5rem;margin-bottom:8px}
-input,video{display:none}
+input[type=file],video{display:none}
+[hidden]{display:none!important}
 button:disabled{opacity:.4}
 #titre{display:block;box-sizing:border-box;width:100%;font:inherit;padding:12px;margin:8px 0 4px;border-radius:10px;border:1px solid #666;background:#222;color:#eee}
 #version{margin:24px 0 0;opacity:.7}
@@ -19,7 +20,8 @@ button:disabled{opacity:.4}
 </style>
 </head>
 <body>
-<label>Analyser une photo<input id="file" type="file" accept="image/*"></label>
+<label>Analyser des photos<input id="file" type="file" accept="image/*" multiple></label>
+<button id="stop" hidden>Arrêter le lot</button>
 <button id="live">Direct : démarrer</button>
 <div id="res">– % de ciel</div>
 <div id="svf">SVF estimé : –</div>
@@ -45,7 +47,7 @@ button:disabled{opacity:.4}
 <button id="vider">Vider le tableau</button>
 </div>
 <video id="video" playsinline muted></video>
-<p id="version"><small>Version 10 – développé par mael.lochouarn</small></p>
+<p id="version"><small>Version 12 – développé par mael.lochouarn</small></p>
 <script type="module">
 import { pipeline } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3";
 const $ = id => document.getElementById(id);
@@ -85,7 +87,7 @@ const pret = pipeline("image-segmentation", "Xenova/segformer-b0-finetuned-ade-5
   .catch(e => { $("etat").textContent = "Erreur de chargement : " + e.message; throw e; });
 
 const CLE = "mesures-ciel";
-const COLONNES = ["Nom du fichier image", "Date", "Heure", "Coordonnées GPS", "Adresse", "% de ciel", "SVF estimé"];
+const COLONNES = ["Nom du fichier image", "Date", "Heure", "Latitude", "Longitude", "Adresse", "% de ciel", "SVF estimé"];
 let lignes = [], derniere = null, partCiel = 0, vignettes = null, hqCourant = null, attente = [];
 
 // Création du fichier .xlsx sans bibliothèque externe (archive ZIP non compressée).
@@ -123,32 +125,32 @@ function creerXlsx(titres, lignes) {
   const T = "application/vnd.openxmlformats-officedocument.";
   const ech = t => String(t).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   const rels = l => X + `<Relationships xmlns="${P}">` + l.map(([type, cible], i) => `<Relationship Id="rId${i + 1}" Type="${R}/${type}" Target="${cible}"/>`).join("") + "</Relationships>";
-  const cellule = (v, col, rang, style = 0) => typeof v === "number"
+  const cellule = (v, col, rang, style = 0) => v === "" ? "" : typeof v === "number"
     ? `<c r="${col}${rang}" s="${style}"><v>${v}</v></c>`
     : `<c r="${col}${rang}" t="inlineStr"><is><t>${ech(v)}</t></is></c>`;
   const medias = [], ancres = [];
   const rangees = lignes.map((l, i) => {
-    const rang = i + 2, v = l[7];
-    let cellules = l.slice(0, 7).map((x, j) => cellule(x, "ABCDEFG"[j], rang, j === 5 ? 1 : j === 6 ? 2 : 0)).join("");
-    if (!v) return `<row r="${rang}">${cellules}${cellule("pas d'image", "H", rang)}</row>`;
+    const rang = i + 2, v = l[8];
+    let cellules = l.slice(0, 8).map((x, j) => cellule(x, "ABCDEFGH"[j], rang, j === 3 || j === 4 ? 3 : j === 6 ? 1 : j === 7 ? 2 : 0)).join("");
+    if (!v) return `<row r="${rang}">${cellules}${cellule("pas d'image", "I", rang)}</row>`;
     const k = Math.min(200 / v.l, 150 / v.h), w = Math.round(v.l * k), h = Math.round(v.h * k);
     [v.photo, v.masque].forEach((url, j) => {
       medias.push(Uint8Array.from(atob(url.split(",")[1]), c => c.charCodeAt(0)));
       const n = medias.length;
       const point = (c, x, y) => `<xdr:col>${c}</xdr:col><xdr:colOff>${x * 9525}</xdr:colOff><xdr:row>${i + 1}</xdr:row><xdr:rowOff>${y * 9525}</xdr:rowOff>`;
-      ancres.push(`<xdr:twoCellAnchor editAs="twoCell"><xdr:from>${point(7 + j, 4, 4)}</xdr:from><xdr:to>${point(7 + j, 4 + w, 4 + h)}</xdr:to><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="${n + 1}" name="Image ${n}"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId${n}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${w * 9525}" cy="${h * 9525}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:twoCellAnchor>`);
+      ancres.push(`<xdr:twoCellAnchor editAs="twoCell"><xdr:from>${point(8 + j, 4, 4)}</xdr:from><xdr:to>${point(8 + j, 4 + w, 4 + h)}</xdr:to><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="${n + 1}" name="Image ${n}"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId${n}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${w * 9525}" cy="${h * 9525}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:twoCellAnchor>`);
     });
     return `<row r="${rang}" ht="${(h + 8) * 0.75}" customHeight="1">${cellules}</row>`;
   }).join("");
-  const largeurs = [32, 12, 10, 30, 45, 12, 12, 30, 30].map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join("");
+  const largeurs = [32, 12, 10, 14, 14, 45, 12, 12, 30, 30].map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join("");
   const dessin = medias.length > 0;
   const f = [
     ["[Content_Types].xml", X + `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="jpeg" ContentType="image/jpeg"/><Override PartName="/xl/workbook.xml" ContentType="${T}spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${T}spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="${T}spreadsheetml.styles+xml"/>${dessin ? `<Override PartName="/xl/drawings/drawing1.xml" ContentType="${T}drawing+xml"/>` : ""}</Types>`],
     ["_rels/.rels", rels([["officeDocument", "xl/workbook.xml"]])],
     ["xl/workbook.xml", X + `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="${R}"><sheets><sheet name="Mesures" sheetId="1" r:id="rId1"/></sheets></workbook>`],
     ["xl/_rels/workbook.xml.rels", rels([["worksheet", "worksheets/sheet1.xml"], ["styles", "styles.xml"]])],
-    ["xl/styles.xml", X + '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="0.0"/></numFmts><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="3"><xf/><xf numFmtId="164" applyNumberFormat="1"/><xf numFmtId="2" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'],
-    ["xl/worksheets/sheet1.xml", X + `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="${R}"><cols>${largeurs}</cols><sheetData><row r="1">${titres.map((t, i) => cellule(t, "ABCDEFGHI"[i], 1)).join("")}</row>${rangees}</sheetData>${dessin ? '<drawing r:id="rId1"/>' : ""}</worksheet>`]
+    ["xl/styles.xml", X + '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="0.0"/><numFmt numFmtId="165" formatCode="0.000000"/></numFmts><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="4"><xf/><xf numFmtId="164" applyNumberFormat="1"/><xf numFmtId="2" applyNumberFormat="1"/><xf numFmtId="165" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'],
+    ["xl/worksheets/sheet1.xml", X + `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="${R}"><cols>${largeurs}</cols><sheetData><row r="1">${titres.map((t, i) => cellule(t, "ABCDEFGHIJ"[i], 1)).join("")}</row>${rangees}</sheetData>${dessin ? '<drawing r:id="rId1"/>' : ""}</worksheet>`]
   ];
   if (dessin) f.push(
     ["xl/worksheets/_rels/sheet1.xml.rels", rels([["drawing", "../drawings/drawing1.xml"]])],
@@ -200,9 +202,10 @@ const mesure = (nom, d, gps, part) => [
   Math.round(part * 100) / 100
 ];
 
-async function ajouter(ligne, images) {
+async function ajouter(ligne, images, enregistrer = true) {
   const a = await chercherAdresse(ligne[3]);
-  await lecture; lignes.push([...ligne, images, a]); await sauver();
+  await lecture; lignes.push([...ligne, images, a]);
+  if (enregistrer) await sauver(); else compter();
 }
 
 $("capture").onclick = async () => {
@@ -232,7 +235,10 @@ $("export").onclick = async () => {
   if (!lignes.length) { $("etat").textContent = "Aucune ligne à exporter"; return; }
   try {
     const contenu = creerXlsx([...COLONNES, "Image", "Image avec masque"],
-      lignes.map(l => [...l.slice(0, 4), l[7] || "", l[4], l[5], l[6]]));
+      lignes.map(l => {
+        const m = String(l[3] || "").match(/(-?\d+(?:\.\d+)?), (-?\d+(?:\.\d+)?)/);
+        return [l[0], l[1], l[2], m ? Number(m[1]) : "", m ? Number(m[2]) : "", l[7] || "", l[4], l[5], l[6]];
+      }));
     const nom = nomExcel();
     apercu();
     const fichier = new File([contenu], nom,
@@ -269,7 +275,7 @@ async function garderHq() {
 const horodatage = d => d.toLocaleDateString("sv-SE") + "_" + d.toTimeString().slice(0, 8).replaceAll(":", "-") + "-" + String(d.getMilliseconds()).padStart(3, "0");
 
 // Prépare les deux images (sans et avec masque) ; "original" est le fichier importé, conservé tel quel.
-async function preparerHq(base, hq, original) {
+async function preparerHq(base, hq, original, enregistrer = true) {
   const { plein, calque } = hq;
   const m = document.createElement("canvas");
   m.width = plein.width; m.height = plein.height;
@@ -284,7 +290,7 @@ async function preparerHq(base, hq, original) {
   attente.push(
     { nom: base + "_sans_masque" + ext, blob: original ? original.slice(0, original.size, original.type) : a },
     { nom: base + "_avec_masque.jpg", blob: b });
-  await garderHq();
+  if (enregistrer) await garderHq(); else compterHq();
 }
 
 $("videhq").onclick = async () => {
@@ -436,16 +442,12 @@ $("live").onclick = async () => {
   } catch (e) { arreter(); $("etat").textContent = "Erreur : " + e.message; }
 };
 
-$("file").onchange = async e => {
-  const f = e.target.files[0];
-  if (!f) return;
-  arreter();
-  $("etat").textContent = "Analyse…";
+let arretLot = false;
+$("stop").onclick = () => { arretLot = true; $("stop").disabled = true; };
+
+async function analyserFichier(f, enregistrer) {
   const url = URL.createObjectURL(f);
   try {
-    await pret;
-    while (occupe) await new Promise(r => setTimeout(r, 100));
-    occupe = true;
     const img = new Image();
     img.src = url;
     await img.decode();
@@ -456,11 +458,39 @@ $("file").onchange = async e => {
     afficherInfos(x.DateTimeOriginal, aGps ? lieu + " (photo)" : "absent de la photo");
     afficherAdresse(lieu, true);
     const base = f.name.replace(/\.[^.]+$/, "") + "_" + horodatage(new Date());
-    await ajouter(mesure(base, x.DateTimeOriginal, lieu, partCiel), vignettes);
-    await preparerHq(base, hqCourant, f);
-    $("etat").textContent = f.name + " : ligne ajoutée";
+    await ajouter(mesure(base, x.DateTimeOriginal, lieu, partCiel), vignettes, enregistrer);
+    await preparerHq(base, hqCourant, f, enregistrer);
+  } finally { URL.revokeObjectURL(url); }
+}
+
+$("file").onchange = async e => {
+  const fichiers = [...e.target.files];
+  e.target.value = "";
+  if (!fichiers.length) return;
+  arreter();
+  arretLot = false;
+  $("file").disabled = true; $("stop").disabled = false; $("stop").hidden = fichiers.length < 2;
+  $("etat").textContent = "Analyse…";
+  let ok = 0;
+  const echecs = [];
+  try {
+    await pret;
+    while (occupe) await new Promise(r => setTimeout(r, 100));
+    occupe = true;
+    for (const [i, f] of fichiers.entries()) {
+      if (arretLot) break;
+      $("etat").textContent = "Photo " + (i + 1) + "/" + fichiers.length + " : " + f.name;
+      try { await analyserFichier(f, false); ok++; }
+      catch (err) { echecs.push(f.name + " (" + err.message + ")"); }
+      if ((i + 1) % 5 === 0) { await sauver(); await garderHq(); }
+    }
+    await sauver(); await garderHq();
+    const restant = fichiers.length - ok - echecs.length;
+    $("etat").textContent = ok + " photo" + (ok > 1 ? "s" : "") + " analysée" + (ok > 1 ? "s" : "")
+      + (restant ? ", " + restant + " non traitée" + (restant > 1 ? "s" : "") + " (lot arrêté)" : "")
+      + (echecs.length ? ". Échec : " + echecs.join(" ; ") : "");
   } catch (err) { $("etat").textContent = "Erreur : " + err.message; }
-  finally { occupe = false; URL.revokeObjectURL(url); e.target.value = ""; }
+  finally { occupe = false; $("file").disabled = false; $("stop").hidden = true; }
 };
 </script>
 </body>
